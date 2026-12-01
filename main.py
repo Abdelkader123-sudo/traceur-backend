@@ -22,7 +22,7 @@ from gridfs.errors import NoFile
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure, PyMongoError
 
-from DBSCAN import analyser_troupeaux
+from DBSCAN import analyser_troupeaux, resume_troupeau_partiel
 from assistant_ia import creer_routeur as creer_routeur_assistant
 from geofence import evaluer_hors_zone, valider_sommets
 from IA.ia_routes import creer_router, calculer_bilan, SEUIL_HEURES_ALERTE   # AJOUT IA
@@ -529,18 +529,34 @@ async def surveillance_nettoyage():
 # ---------------------------------------------------------------------------
 # Troupeau
 # ---------------------------------------------------------------------------
-def positions_actuelles(reference, client_id):
+def positions_dernieres_connues(client_id):
     client_id = _client_id(client_id)
-    limite = reference - timedelta(seconds=P(client_id)["fraicheur_s"])
     resultat = []
     for animal_id in positions.distinct("animal_id", {"client_id": client_id}):
         doc = positions.find_one(
             {"client_id": client_id, "animal_id": animal_id},
             {"_id": 0}, sort=[("timestamp", -1)]
         )
-        if doc and doc["timestamp"] >= limite:
+        if doc:
             resultat.append(doc)
     return resultat
+
+
+def positions_actuelles(reference, client_id):
+    client_id = _client_id(client_id)
+    limite = reference - timedelta(seconds=P(client_id)["fraicheur_s"])
+    return [
+        doc for doc in positions_dernieres_connues(client_id)
+        if doc["timestamp"] >= limite
+    ]
+
+
+def _resume_troupeau_partiel(client_id, animaux_actifs, prm):
+    return resume_troupeau_partiel(
+        positions_dernieres_connues(client_id),
+        animaux_actifs,
+        prm,
+    )
 
 
 def nb_animaux_en_alerte(reference, client_id):
@@ -564,8 +580,8 @@ def verifier_troupeau(p, reevaluation=False):
     if len(actuelles) < prm["min_animaux_troupeau"]:
         if not reevaluation:
             diffuseur.publier({"type": "troupeau", "data": {
-                "statut": "pas assez d'animaux actifs",
-                "animaux_actifs": len(actuelles)}}, client_id)
+                **_resume_troupeau_partiel(client_id, len(actuelles), prm)
+            }}, client_id)
         return
     principal, autres, ecarts = analyser_troupeaux(actuelles, prm)
 
@@ -1366,7 +1382,7 @@ def etat_troupeau(u: dict = Depends(courant)):
     reference = derniere["timestamp"]
     actuelles = positions_actuelles(reference, client_id)
     if len(actuelles) < prm["min_animaux_troupeau"]:
-        return {"statut": "pas assez d'animaux actifs", "animaux_actifs": len(actuelles)}
+        return _resume_troupeau_partiel(client_id, len(actuelles), prm)
     principal, autres, _ = analyser_troupeaux(actuelles, prm)
     limite = reference - timedelta(seconds=prm["fraicheur_s"])
     en_alerte = list(etat_animaux.find(
