@@ -22,7 +22,7 @@ from gridfs.errors import NoFile
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure, PyMongoError
 
-from DBSCAN import analyser_troupeaux, resume_troupeau_partiel
+from DBSCAN import analyser_troupeaux
 from assistant_ia import creer_routeur as creer_routeur_assistant
 from geofence import evaluer_hors_zone, valider_sommets
 from IA.ia_routes import creer_router, calculer_bilan, SEUIL_HEURES_ALERTE   # AJOUT IA
@@ -552,11 +552,22 @@ def positions_actuelles(reference, client_id):
 
 
 def _resume_troupeau_partiel(client_id, animaux_actifs, prm):
-    return resume_troupeau_partiel(
-        positions_dernieres_connues(client_id),
-        animaux_actifs,
-        prm,
-    )
+    connues = positions_dernieres_connues(client_id)
+    if len(connues) < prm["min_animaux_troupeau"]:
+        return {
+            "statut": "pas assez d'animaux actifs",
+            "animaux_actifs": animaux_actifs,
+        }
+
+    principal, autres, _ = analyser_troupeaux(connues, prm)
+    return {
+        "statut": "ok",
+        "animaux_actifs": animaux_actifs,
+        "animaux_analyses": len(connues),
+        "analyse_partielle": True,
+        "grand_troupeau": principal,
+        "autres_groupes": autres,
+    }
 
 
 def nb_animaux_en_alerte(reference, client_id):
