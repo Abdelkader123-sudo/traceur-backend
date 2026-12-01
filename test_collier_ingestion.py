@@ -34,7 +34,7 @@ class CollectionMemoire:
                 return False
         return True
 
-    def find_one(self, filtre, projection=None):
+    def find_one(self, filtre, projection=None, sort=None):
         return next(
             (
                 deepcopy(document)
@@ -43,6 +43,13 @@ class CollectionMemoire:
             ),
             None,
         )
+
+    def find(self, filtre, projection=None):
+        return [
+            deepcopy(document)
+            for document in self.documents
+            if all(document.get(cle) == valeur for cle, valeur in filtre.items())
+        ]
 
     def update_one(self, filtre, modification, upsert=False):
         document = next(
@@ -137,6 +144,99 @@ class IngestionCollierTests(unittest.TestCase):
         self.assertEqual(positions.documents[0]["animal_id"], "animal-vendu")
         self.assertEqual(positions.documents[0]["collier_id"], "imei-123")
         self.assertEqual(positions.documents[0]["timestamp"], timestamp_ancien)
+
+    def test_collier_silencieux_hors_zone_declenche_les_deux_alertes(self):
+        maintenant = datetime.now(timezone.utc)
+        derniere_position = maintenant - timedelta(minutes=5)
+        animaux = CollectionMemoire([{
+            "client_id": "client-a",
+            "animal_id": "animal-1",
+            "numero_client": "00000001",
+            "ferme": "Ferme principale",
+        }])
+        positions = CollectionMemoire([{
+            "client_id": "client-a",
+            "animal_id": "animal-1",
+            "lat": 36.82,
+            "lon": 10.18,
+            "vitesse": 0.0,
+            "activite": "repos",
+            "timestamp": derniere_position,
+        }])
+        alertes_stockees = CollectionMemoire()
+        zone = {
+            "name": "Pâture",
+            "coordinates": [
+                {"latitude": 36.80, "longitude": 10.17},
+                {"latitude": 36.80, "longitude": 10.19},
+                {"latitude": 36.81, "longitude": 10.19},
+                {"latitude": 36.81, "longitude": 10.17},
+            ],
+        }
+        with (
+            patch.object(main, "animaux", animaux),
+            patch.object(main, "positions", positions),
+            patch.object(main, "_client_id", side_effect=lambda value: value),
+            patch.object(main, "P", return_value={"delai_collier_s": 60}),
+            patch.object(main, "zone_active", return_value=zone),
+            patch.object(main, "alerts", alertes_stockees),
+            patch.object(main, "diffuseur", DiffuseurMemoire()),
+        ):
+            main.verifier_colliers("client-a")
+
+        alertes = {
+            alerte["type"]: alerte for alerte in alertes_stockees.documents
+        }
+        self.assertIn("hors_pature", alertes)
+        self.assertIn("collier_silencieux", alertes)
+        self.assertEqual(
+            alertes["hors_pature"]["timestamp"],
+            derniere_position,
+        )
+        self.assertGreater(
+            alertes["collier_silencieux"]["timestamp"],
+            derniere_position,
+        )
+
+    def test_position_connue_dans_la_zone_ne_resout_pas_une_alerte_perimee(self):
+        maintenant = datetime.now(timezone.utc)
+        animaux = CollectionMemoire([{
+            "client_id": "client-a",
+            "animal_id": "animal-1",
+            "numero_client": "00000001",
+        }])
+        positions = CollectionMemoire([{
+            "client_id": "client-a",
+            "animal_id": "animal-1",
+            "lat": 36.805,
+            "lon": 10.18,
+            "vitesse": 0.0,
+            "activite": "repos",
+            "timestamp": maintenant - timedelta(minutes=5),
+        }])
+        zone = {
+            "name": "Pâture",
+            "coordinates": [
+                {"latitude": 36.80, "longitude": 10.17},
+                {"latitude": 36.80, "longitude": 10.19},
+                {"latitude": 36.81, "longitude": 10.19},
+                {"latitude": 36.81, "longitude": 10.17},
+            ],
+        }
+        with (
+            patch.object(main, "animaux", animaux),
+            patch.object(main, "positions", positions),
+            patch.object(main, "_client_id", side_effect=lambda value: value),
+            patch.object(main, "P", return_value={"delai_collier_s": 60}),
+            patch.object(main, "zone_active", return_value=zone),
+            patch.object(main, "gerer_alerte") as gerer_alerte,
+        ):
+            main.verifier_colliers("client-a")
+
+        self.assertEqual(
+            [appel.args[1] for appel in gerer_alerte.call_args_list],
+            ["collier_silencieux"],
+        )
 
 
 if __name__ == "__main__":

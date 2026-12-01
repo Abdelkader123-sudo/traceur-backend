@@ -636,13 +636,15 @@ def verifier_troupeau(p, reevaluation=False):
 # ---------------------------------------------------------------------------
 # Géorepérage
 # ---------------------------------------------------------------------------
-def verifier_pature(p):
+def verifier_pature(p, resoudre_si_dedans=True):
     client_id = _client_id(p.client_id)
     zone = zone_active(client_id)
     if not zone:
         return
     sommets = [(c["latitude"], c["longitude"]) for c in zone["coordinates"]]
     hors, bord = evaluer_hors_zone(p.lat, p.lon, sommets)
+    if not hors and not resoudre_si_dedans:
+        return
     gerer_alerte(
         p.animal_id, "hors_pature", hors,
         f"Hors de la zone « {zone['name']} », à {round(bord)} m du bord", p,
@@ -666,12 +668,20 @@ def verifier_colliers(client_id=None):
         if not doc:
             continue
         age = (maintenant - doc["timestamp"]).total_seconds()
-        doc["timestamp"] = maintenant
+        position_connue = Position(**{
+            **doc,
+            "client_id": str(animal_client_id),
+            "numero_client": animal["numero_client"],
+            "ferme": animal.get("ferme"),
+        })
+        if age > delai:
+            verifier_pature(position_connue, resoudre_si_dedans=False)
+        position_silencieuse = position_connue.model_copy(
+            update={"timestamp": maintenant}
+        )
         gerer_alerte(animal_id, "collier_silencieux", age > delai,
                      f"Aucun message depuis plus de {delai // 60} min",
-                     Position(**{**doc, "client_id": str(animal_client_id),
-                                 "numero_client": animal["numero_client"],
-                                 "ferme": animal.get("ferme")}))
+                     position_silencieuse)
 
 
 async def surveillance_colliers():
